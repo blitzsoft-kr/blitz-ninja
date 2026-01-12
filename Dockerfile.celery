@@ -1,0 +1,95 @@
+# =============================================================================
+# Dockerfile for Celery worker
+# =============================================================================
+#
+# Build stages:
+#   1. base     - System dependencies and uv setup
+#   2. builder  - Install Python dependencies
+#   3. prod     - Production image (minimal, no dev deps)
+#   4. dev      - Development image (includes dev deps)
+#
+# Usage:
+#   Production:  docker build -f Dockerfile.celery --target prod -t blitzninja-celery:prod .
+#   Development: docker build -f Dockerfile.celery --target dev -t blitzninja-celery:dev .
+#
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# Stage 1: Base image with system dependencies
+# -----------------------------------------------------------------------------
+FROM python:3.12-slim AS base
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# Install system dependencies
+# Note: libvips-dev required for image processing tasks
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    libvips-dev \
+    default-libmysqlclient-dev \
+    pkg-config \
+    git \
+    && rm -rf /var/lib/apt/lists/* \
+    && apt-get clean
+
+# Install uv package manager
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+WORKDIR /app
+
+# -----------------------------------------------------------------------------
+# Stage 2: Builder - Install dependencies
+# -----------------------------------------------------------------------------
+FROM base AS builder
+
+COPY pyproject.toml uv.lock* ./
+
+RUN uv sync --frozen --no-dev --no-install-project
+
+# -----------------------------------------------------------------------------
+# Stage 3: Production image
+# -----------------------------------------------------------------------------
+FROM base AS prod
+
+RUN groupadd --gid 1000 appgroup \
+    && useradd --uid 1000 --gid appgroup --shell /bin/bash --create-home appuser
+
+WORKDIR /app
+
+COPY --from=builder /app/.venv /app/.venv
+
+COPY --chown=appuser:appgroup pyproject.toml ./
+COPY --chown=appuser:appgroup src ./src
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    DJANGO_ENV=prod \
+    PYTHONPATH=/app/src
+
+USER appuser
+
+# Celery worker command
+# - concurrency: Adjust based on CPU cores and task type
+# - loglevel: Use 'warning' or 'error' in production for less noise
+CMD ["celery", "-A", "config", "worker", \
+     "--loglevel", "info", \
+     "--concurrency", "4"]
+
+# -----------------------------------------------------------------------------
+# Stage 4: Development image
+# -----------------------------------------------------------------------------
+FROM base AS dev
+
+WORKDIR /app
+
+COPY pyproject.toml uv.lock* ./
+
+RUN uv sync --frozen
+
+COPY src ./src
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    DJANGO_ENV=local \
+    PYTHONPATH=/app/src
+
+CMD ["celery", "-A", "config", "worker", "--loglevel", "info"]

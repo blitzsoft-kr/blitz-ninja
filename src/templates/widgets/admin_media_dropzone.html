@@ -1,0 +1,8 @@
+<div class="media-dropzone" data-category="{{ widget.category }}"{% if widget.image_url %} data-image-url="{{ widget.image_url }}"{% endif %}>
+  <input type="hidden" name="{{ widget.name }}" id="{{ widget.attrs.id }}"{% if widget.value %} value="{{ widget.value }}"{% endif %}>
+  <input type="file" accept="image/*" style="display: none;">
+  <div class="dropzone">
+    <span class="dropzone-text">Drop image here or click to select</span>
+  </div>
+  <div class="dropzone-preview"></div>
+</div>

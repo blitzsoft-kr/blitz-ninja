@@ -1,0 +1,134 @@
+# =============================================================================
+# Docker Compose for local development
+# =============================================================================
+#
+# Usage:
+#   Start all services:     docker compose -f docker-compose.local.yml up -d
+#   View logs:              docker compose -f docker-compose.local.yml logs -f
+#   Stop all services:      docker compose -f docker-compose.local.yml down
+#   Reset everything:       docker compose -f docker-compose.local.yml down -v
+#
+# Services:
+#   - app:    Django application (hot reload enabled)
+#   - celery: Celery worker for async tasks
+#   - db:     MySQL 8.0 database
+#   - redis:  Redis for Celery broker and caching
+#   - minio:  S3-compatible storage (local dev)
+#
+# =============================================================================
+
+name: blitzninja
+
+services:
+  app:
+    build:
+      context: .
+      target: dev
+    env_file:
+      - .env.local
+    environment:
+      - DJANGO_ENV=local
+      - PYTHONPATH=/app/src
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      minio:
+        condition: service_started
+    volumes:
+      - ./src:/app/src
+      - ./pyproject.toml:/app/pyproject.toml
+      - /app/.venv  # Exclude .venv from bind mount
+    command: python src/manage.py runserver 0.0.0.0:8000
+
+  celery:
+    build:
+      context: .
+      dockerfile: Dockerfile.celery
+      target: dev
+    env_file:
+      - .env.local
+    environment:
+      - DJANGO_ENV=local
+      - PYTHONPATH=/app/src
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - ./src:/app/src
+      - ./pyproject.toml:/app/pyproject.toml
+      - /app/.venv
+    command: celery -A config worker -l info -B  # -B runs beat scheduler
+
+  db:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-password}
+      MYSQL_DATABASE: ${DB_NAME:-blitzninja}
+    ports:
+      - "3306:3306"
+    volumes:
+      - blitzninja_mysql_data:/var/lib/mysql
+    command: --default-authentication-plugin=mysql_native_password --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD:-password}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - blitzninja_redis_data:/data
+
+  minio:
+    image: minio/minio
+    ports:
+      - "9001:9001"  # Console only - API via nginx
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+      MINIO_SERVER_URL: http://${SERVER_HOST:-localhost}:9000
+    volumes:
+      - blitzninja_minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  nginx:
+    image: nginx:alpine
+    ports:
+      - "8000:8000"
+      - "9000:9000"
+    volumes:
+      - ./nginx.local.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - app
+      - minio
+
+  # Auto-create bucket on first run
+  minio-init:
+    image: minio/mc
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      /usr/bin/mc alias set myminio http://minio:9000 minioadmin minioadmin;
+      /usr/bin/mc mb myminio/blitzninja --ignore-existing;
+      /usr/bin/mc anonymous set public myminio/blitzninja;
+      exit 0;
+      "
+
+volumes:
+  blitzninja_mysql_data:
+  blitzninja_redis_data:
+  blitzninja_minio_data:

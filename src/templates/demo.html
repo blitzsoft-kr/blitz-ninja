@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Posts</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, sans-serif; background: #f5f5f5; min-height: 100vh; }
+    .header { position: fixed; top: 0; left: 0; right: 0; height: 50px; background: #fff; border-bottom: 1px solid #ddd; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; z-index: 100; }
+    .header h1 { font-size: 18px; }
+    .auth { display: flex; align-items: center; gap: 10px; }
+    .auth span { font-size: 14px; color: #666; }
+    button { padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; }
+    .btn-primary { background: #333; color: #fff; }
+    .btn-secondary { background: #eee; color: #333; }
+    .container { max-width: 600px; margin: 0 auto; padding: 70px 20px 20px; }
+    .search { margin-bottom: 20px; }
+    .search input { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+    .post { background: #fff; border-radius: 8px; padding: 16px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+    .post-title { font-size: 16px; font-weight: 600; margin-bottom: 8px; }
+    .post-content { font-size: 14px; color: #444; line-height: 1.5; }
+    .post-image { max-width: 100%; border-radius: 4px; margin-top: 10px; }
+    .post-meta { font-size: 12px; color: #999; margin-top: 8px; }
+    .loading { text-align: center; padding: 20px; color: #999; }
+    .modal { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 200; align-items: center; justify-content: center; }
+    .modal.active { display: flex; }
+    .modal-content { background: #fff; padding: 24px; border-radius: 8px; width: 90%; max-width: 400px; }
+    .modal-content h2 { margin-bottom: 16px; font-size: 18px; }
+    .modal-content input, .modal-content textarea { width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 4px; margin-bottom: 12px; font-size: 14px; font-family: inherit; }
+    .modal-content textarea { resize: vertical; min-height: 100px; }
+    .modal-actions { display: flex; gap: 10px; justify-content: flex-end; }
+    .dropzone { border: 2px dashed #ddd; border-radius: 4px; padding: 20px; text-align: center; color: #999; margin-bottom: 12px; transition: all 0.2s; cursor: pointer; }
+    .dropzone.dragover { border-color: #333; background: #f9f9f9; }
+    .dropzone.uploading { opacity: 0.6; pointer-events: none; }
+    .dropzone-previews { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .dropzone-item { position: relative; }
+    .dropzone-item img { width: 80px; height: 80px; object-fit: cover; border-radius: 4px; }
+    .dropzone-item button { position: absolute; top: -8px; right: -8px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: #e53935; color: #fff; font-size: 14px; font-weight: bold; cursor: pointer; display: flex; align-items: center; justify-content: center; box-shadow: 0 1px 3px rgba(0,0,0,0.3); padding: 0; }
+    .dropzone-item button:hover { background: #c62828; }
+    .write-btn { position: fixed; bottom: 20px; right: 20px; width: 50px; height: 50px; border-radius: 50%; font-size: 24px; }
+    .error { color: #c00; font-size: 14px; margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <h1>Posts</h1>
+    <div class="auth" id="auth"></div>
+  </header>
+
+  <div class="container">
+    <div class="search">
+      <input type="text" id="search" placeholder="Search posts...">
+    </div>
+    <div id="posts"></div>
+    <div class="loading" id="loading" style="display:none;">Loading...</div>
+  </div>
+
+  <button class="btn-primary write-btn" id="writeBtn" style="display:none;">+</button>
+
+  <div class="modal" id="loginModal">
+    <div class="modal-content">
+      <h2>Login</h2>
+      <div class="error" id="loginError"></div>
+      <input type="email" id="email" placeholder="Email">
+      <input type="password" id="password" placeholder="Password">
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal('loginModal')">Cancel</button>
+        <button class="btn-primary" onclick="login()">Login</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="postModal">
+    <div class="modal-content">
+      <h2>New Post</h2>
+      <div class="error" id="postError"></div>
+      <input type="text" id="postTitle" placeholder="Title">
+      <textarea id="postContent" placeholder="Write something..."></textarea>
+      <div class="dropzone" id="dropzone">
+        <span class="dropzone-text">Drop images here or click to select</span>
+        <input type="file" accept="image/*" multiple style="display:none;">
+        <div class="dropzone-previews"></div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal('postModal')">Cancel</button>
+        <button class="btn-primary" onclick="submitPost()">Post</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API = '/api';
+    let user = null;
+    let accessToken = localStorage.getItem('accessToken');
+    let refreshToken = localStorage.getItem('refreshToken');
+    let posts = [];
+    let cursor = null;
+    let loading = false;
+    let hasMore = true;
+    let query = '';
+    let uploadedImages = []; // [{id, url}]
+    let debounceTimer = null;
+
+    async function init() {
+      await checkAuth();
+      renderAuth();
+      loadPosts();
+      setupInfiniteScroll();
+      setupSearch();
+      setupDropzone();
+    }
+
+    function authHeaders() {
+      return accessToken ? { 'Authorization': `Bearer ${accessToken}` } : {};
+    }
+
+    async function checkAuth() {
+      if (!accessToken) return;
+      try {
+        const res = await fetch(`${API}/user/me/`, { headers: authHeaders() });
+        if (res.ok) {
+          user = await res.json();
+        } else if (res.status === 401) {
+          await tryRefreshToken();
+        }
+      } catch (e) {}
+    }
+
+    async function tryRefreshToken() {
+      if (!refreshToken) return logout();
+      try {
+        const res = await fetch(`${API}/token/refresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh: refreshToken })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          accessToken = data.access;
+          localStorage.setItem('accessToken', accessToken);
+          await checkAuth();
+        } else {
+          logout();
+        }
+      } catch (e) {
+        logout();
+      }
+    }
+
+    function renderAuth() {
+      const auth = document.getElementById('auth');
+      const writeBtn = document.getElementById('writeBtn');
+      if (user) {
+        auth.innerHTML = `<span>${escapeHtml(user.nickname || user.email)}</span><button class="btn-secondary" onclick="logout()">Logout</button>`;
+        writeBtn.style.display = 'block';
+      } else {
+        auth.innerHTML = `<button class="btn-primary" onclick="openModal('loginModal')">Login</button>`;
+        writeBtn.style.display = 'none';
+      }
+    }
+
+    async function login() {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+      const errorEl = document.getElementById('loginError');
+      errorEl.textContent = '';
+      try {
+        const res = await fetch(`${API}/token/pair`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          accessToken = data.access;
+          refreshToken = data.refresh;
+          localStorage.setItem('accessToken', accessToken);
+          localStorage.setItem('refreshToken', refreshToken);
+          await checkAuth();
+          closeModal('loginModal');
+          renderAuth();
+        } else {
+          errorEl.textContent = 'Invalid credentials';
+        }
+      } catch (e) {
+        errorEl.textContent = 'Login failed';
+      }
+    }
+
+    function logout() {
+      user = null;
+      accessToken = null;
+      refreshToken = null;
+      localStorage.removeItem('accessToken');
+      localStorage.removeItem('refreshToken');
+      renderAuth();
+    }
+
+    async function loadPosts(reset = false) {
+      if (loading || (!hasMore && !reset)) return;
+      if (reset) { cursor = null; posts = []; hasMore = true; }
+      loading = true;
+      document.getElementById('loading').style.display = 'block';
+      try {
+        let url = `${API}/post/?size=20`;
+        if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
+        if (query) url += `&query=${encodeURIComponent(query)}`;
+        const res = await fetch(url);
+        const data = await res.json();
+        posts = reset ? data.items : [...posts, ...data.items];
+        cursor = data.next;
+        hasMore = !!data.next;
+        renderPosts();
+      } catch (e) {
+        console.error(e);
+      }
+      loading = false;
+      document.getElementById('loading').style.display = 'none';
+    }
+
+    function renderPosts() {
+      const container = document.getElementById('posts');
+      container.innerHTML = posts.map(p => `
+        <div class="post">
+          <div class="post-title">${escapeHtml(p.title)}</div>
+          <div class="post-content">${escapeHtml(p.content)}</div>
+          ${(p.images || []).map(img => `<img class="post-image" src="${img.url}" alt="">`).join('')}
+          <div class="post-meta">${new Date(p.created_at).toLocaleDateString()}</div>
+        </div>
+      `).join('');
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text || '';
+      return div.innerHTML;
+    }
+
+    function setupInfiniteScroll() {
+      window.addEventListener('scroll', () => {
+        if (window.innerHeight + window.scrollY >= document.body.offsetHeight - 200) {
+          loadPosts();
+        }
+      });
+    }
+
+    function setupSearch() {
+      const input = document.getElementById('search');
+      const params = new URLSearchParams(window.location.search);
+      query = params.get('query') || '';
+      input.value = query;
+      input.addEventListener('input', (e) => {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          query = e.target.value;
+          const url = new URL(window.location);
+          if (query) url.searchParams.set('query', query);
+          else url.searchParams.delete('query');
+          history.replaceState(null, '', url);
+          loadPosts(true);
+        }, 300);
+      });
+    }
+
+    function setupDropzone() {
+      // Event delegation - no need to re-attach on DOM changes
+      document.addEventListener('click', (e) => {
+        // Click on dropzone (but not on remove button or preview)
+        if (e.target.closest('.dropzone') && !e.target.closest('.dropzone-item')) {
+          e.target.closest('.dropzone').querySelector('input[type="file"]').click();
+        }
+        // Click on remove button
+        const removeBtn = e.target.closest('.dropzone-item button');
+        if (removeBtn) {
+          const id = parseInt(removeBtn.dataset.id);
+          uploadedImages = uploadedImages.filter(img => img.id !== id);
+          renderPreviews();
+        }
+      });
+
+      document.addEventListener('change', (e) => {
+        if (e.target.matches('.dropzone input[type="file"]')) {
+          handleFiles(Array.from(e.target.files));
+          e.target.value = '';
+        }
+      });
+
+      document.addEventListener('dragover', (e) => {
+        if (e.target.closest('.dropzone')) {
+          e.preventDefault();
+          e.target.closest('.dropzone').classList.add('dragover');
+        }
+      });
+
+      document.addEventListener('dragleave', (e) => {
+        if (e.target.closest('.dropzone')) {
+          e.target.closest('.dropzone').classList.remove('dragover');
+        }
+      });
+
+      document.addEventListener('drop', (e) => {
+        const dropzone = e.target.closest('.dropzone');
+        if (dropzone) {
+          e.preventDefault();
+          dropzone.classList.remove('dragover');
+          handleFiles(Array.from(e.dataTransfer.files));
+        }
+      });
+    }
+
+    function renderPreviews() {
+      const container = document.querySelector('.dropzone-previews');
+      container.innerHTML = uploadedImages.map(img => `
+        <div class="dropzone-item">
+          <img src="${img.url}" alt="">
+          <button type="button" data-id="${img.id}">
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M1 1l8 8M9 1l-8 8"/>
+            </svg>
+          </button>
+        </div>
+      `).join('');
+    }
+
+    async function handleFiles(files) {
+      const dropzone = document.getElementById('dropzone');
+      const imageFiles = files.filter(f => f.type.startsWith('image/'));
+      if (!imageFiles.length) return;
+
+      dropzone.classList.add('uploading');
+      dropzone.querySelector('.dropzone-text').textContent = 'Uploading...';
+
+      for (const file of imageFiles) {
+        try {
+          const ext = file.name.split('.').pop().toLowerCase();
+
+          const presignRes = await fetch(`${API}/media/presign/`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders() },
+            body: JSON.stringify({ extension: ext, category: 'post' })
+          });
+          if (!presignRes.ok) throw new Error('Failed to get upload URL');
+          const { upload_url, asset_id } = await presignRes.json();
+
+          const uploadRes = await fetch(upload_url, {
+            method: 'PUT',
+            headers: { 'Content-Type': file.type },
+            body: file
+          });
+          if (!uploadRes.ok) throw new Error('Upload failed');
+
+          const confirmRes = await fetch(`${API}/media/upload-complete/${asset_id}/`, {
+            method: 'POST',
+            headers: authHeaders()
+          });
+          if (!confirmRes.ok) throw new Error('Confirmation failed');
+          const { url } = await confirmRes.json();
+
+          uploadedImages.push({ id: asset_id, url });
+          renderPreviews();
+        } catch (e) {
+          console.error('Upload failed:', e);
+        }
+      }
+
+      dropzone.classList.remove('uploading');
+      dropzone.querySelector('.dropzone-text').textContent = 'Drop images here or click to select';
+    }
+
+    async function submitPost() {
+      const title = document.getElementById('postTitle').value.trim();
+      const content = document.getElementById('postContent').value.trim();
+      const errorEl = document.getElementById('postError');
+      errorEl.textContent = '';
+      if (!title) { errorEl.textContent = 'Title is required'; return; }
+      try {
+        const res = await fetch(`${API}/post/`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...authHeaders() },
+          body: JSON.stringify({ title, content, image_ids: uploadedImages.map(img => img.id), is_published: true })
+        });
+        if (res.ok) {
+          closeModal('postModal');
+          document.getElementById('postTitle').value = '';
+          document.getElementById('postContent').value = '';
+          uploadedImages = [];
+          renderPreviews();
+          loadPosts(true);
+        } else {
+          errorEl.textContent = 'Failed to create post';
+        }
+      } catch (e) {
+        errorEl.textContent = 'Failed to create post';
+      }
+    }
+
+    function openModal(id) { document.getElementById(id).classList.add('active'); }
+    function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+
+    document.getElementById('writeBtn').addEventListener('click', () => openModal('postModal'));
+    document.querySelectorAll('.modal').forEach(m => m.addEventListener('click', (e) => { if (e.target === m) closeModal(m.id); }));
+
+    init();
+  </script>
+</body>
+</html>
